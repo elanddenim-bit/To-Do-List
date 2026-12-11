@@ -362,6 +362,7 @@ var LAST_ERR = "";
 var STORE_OK = null; // true: 클라우드 연동 / false: 이 세션 동안만 유지
 var LOADED = false;  // 이 세션에서 서버 데이터를 성공적으로 읽었는가 (덮어쓰기 방지용)
 var SNAPPED = false; // 세션당 1회 백업 스냅샷
+var AG_SEEN = 0;     // 이 세션이 알고 있는 Claude 대기열 반영 번호(DB.agSeq) — 저장 전 서버가 더 크면 그 변경만 합침
 
 async function loadAll(){
   if(!configured()){ STORE_OK=false; LAST_ERR="설정 전"; return; }
@@ -382,6 +383,7 @@ async function loadAll(){
       if(!DB.sched) DB.sched=[];
       if(!DB.recur) DB.recur=[];
       if(!DB.recurSeed) DB.recurSeed={};
+      AG_SEEN=DB.agSeq||0;
     } else {
       // 클라우드가 비어 있으면, 이 기기의 Claude 저장 데이터가 있을 경우 자동 이전
       await migrateFromClaude();
@@ -437,6 +439,7 @@ async function saveAll(){
     if(!DB.sched.length && S.sched.length) DB.sched=S.sched;
     S.today=myToday; S.tomorrow=myTomorrow; S.sched=DB.sched; S.index=dayIndex();
   }
+  await mergeAgent();
   try{
     var r=await fetch(SUPA_URL+"/rest/v1/workdata",{
       method:"POST",
@@ -444,6 +447,7 @@ async function saveAll(){
       body:JSON.stringify([{id:WORKSPACE, data:DB, updated_at:new Date().toISOString()}])
     });
     if(!r.ok) throw new Error("서버 응답 "+r.status);
+    AG_SEEN=DB.agSeq||0;
     LAST_ERR=""; STORE_OK=true;
     scheduleNaverSync();
     return true;
@@ -452,6 +456,44 @@ async function saveAll(){
     return false;
   }
 }
+// ---------- Claude 대기열 변경 합치기 (2026-12-11) ----------
+// sz-voice 가 Claude 대기열(D1 todo-agent)을 이 DB 에 반영하면 DB.agSeq 가 오르고, 바뀐 항목엔 ag=번호, 지운 것은 DB.agDel[{id,v}].
+// 앱이 그보다 먼저 읽은 DB 를 통째로 저장하면 그 변경이 사라지므로, 저장 직전에 서버 번호만 확인하고 더 크면 그 변경만 내 DB 에 합친다.
+function agRemove(id){
+  for(var i=DB.sched.length-1;i>=0;i--) if(DB.sched[i]&&DB.sched[i].id===id) DB.sched.splice(i,1);
+  for(var k in DB.days){ var ts=(DB.days[k]&&DB.days[k].todos)||[]; for(var j=ts.length-1;j>=0;j--) if(ts[j]&&ts[j].id===id) ts.splice(j,1); }
+}
+function agMerge(srv, since){
+  var n=0;
+  (srv.agDel||[]).forEach(function(x){ if(x && (x.v||0)>since){ agRemove(x.id); n++; } });
+  (srv.sched||[]).forEach(function(x){ if(x && (x.ag||0)>since){ agRemove(x.id); DB.sched.push(x); n++; } });
+  for(var k in (srv.days||{})){
+    ((srv.days[k]&&srv.days[k].todos)||[]).forEach(function(t){
+      if(t && (t.ag||0)>since){ agRemove(t.id); if(!DB.days[k]) DB.days[k]=emptyDay(); DB.days[k].todos.push(t); n++; }
+    });
+  }
+  DB.sched.sort(function(a,b){return a.start<b.start?-1:1;});
+  DB.agSeq=srv.agSeq; DB.agDel=srv.agDel; DB.agAt=srv.agAt;
+  return n;
+}
+async function mergeAgent(){
+  try{
+    var r=await fetch(SUPA_URL+"/rest/v1/workdata?id=eq."+encodeURIComponent(WORKSPACE)+"&select=s:data->agSeq",{headers:hdrs()});
+    if(!r.ok) return;
+    var a=await r.json(), seq=(a[0]&&+a[0].s)||0;
+    if(seq<=AG_SEEN) return;
+    var r2=await fetch(SUPA_URL+"/rest/v1/workdata?id=eq."+encodeURIComponent(WORKSPACE)+"&select=data",{headers:hdrs()});
+    if(!r2.ok) return;
+    var b=await r2.json(), srv=b[0]&&b[0].data;
+    if(!srv || !srv.days) return;
+    setDay(S.tKey,S.today); setDay(S.tmKey,S.tomorrow); DB.sched=S.sched;
+    var n=agMerge(srv, AG_SEEN);
+    AG_SEEN=DB.agSeq||0;
+    S.today=getDay(S.tKey); S.tomorrow=getDay(S.tmKey); S.sched=DB.sched; S.index=dayIndex();
+    if(n) render();
+  }catch(e){}
+}
+
 // ---------- 공간 코드: 입력 / 새 코드로 바꾸기 / 잊기 ----------
 function newWsId(){
   var a=new Uint8Array(12);

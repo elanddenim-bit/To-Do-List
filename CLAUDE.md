@@ -58,7 +58,12 @@
 - 시간 있고 하루짜리 → 그날 `DB.days[날짜].todos`에 `{time, src:'claude'}` TO-DO(종료 시각은 텍스트에 `(~HH:MM)`). 시간 없거나 기간 → `DB.sched`.
 - 중복(같은 날 같은 시간·같은 텍스트 / 같은 title+start+end)은 기본 해제. 저장은 `setDay`로 오늘·내일을 먼저 DB에 반영한 뒤 한 번의 `saveAll()`.
 - 시간 있는 TO-DO(내일 이후 날짜 포함)는 일정 탭 캘린더 점·'N월 일정' 목록에도 표시(`timedTodosIn`, 네이비 막대 + 'TO-DO' 표시, × = `actDelTimed`). 2026-10-30: 예전엔 오늘·내일 외 날짜의 시간 TO-DO가 화면 어디에도 안 보여 '반영 안 됨'으로 오해됨.
-- Claude는 공간 코드를 모르므로 서버에 직접 쓰지 않는다. 사용자가 받은 줄을 붙여넣는 방식이 유일한 경로.
+- Claude는 공간 코드를 모른다. 2026-12-11부터는 붙여넣기 외에 Claude 대기열 경로가 있음(아래).
+
+## 🤖 Claude 대기열 자동 반영 (2026-12-11)
+- 소유자 '대화에서 나온 일정을 붙여넣지 않아도 자동으로'. Claude(Duet)가 Cloudflare 커넥터로 D1 `todo-agent` 의 `ops` 표에 추가/수정/삭제를 넣으면 sz-chinese `voice/todo.js` `todoAgentRun`(크론 15분 + 앱 저장 직후 `/todo/sync`)이 이 DB 에 반영하고 이어서 네이버 동기화. 서버는 KV `todo:ws` 의 공간 코드로 Supabase 에 씀(토큰·시크릿 없음). 상세는 sz-chinese CLAUDE.md.
+- 서버가 쓰는 필드(추가만, 파괴적 변경 없음): `DB.agSeq`(반영 번호), 바뀐 항목 `ag`(그 번호), 추가 항목 `src:'agent'`, `DB.agDel [{id,v,at}]`(지운 기록 200개), `DB.agAt`. 매일 첫 반영 전 `<코드>-bak-agent` 행에 통째 백업.
+- 앱 `mergeAgent()`(saveAll 직전): `select=s:data->agSeq` 로 번호만 확인 → `AG_SEEN`(읽은 번호)보다 크면 서버 DB 를 받아 `agMerge` 로 그 번호보다 새 항목·삭제만 내 DB 에 합친 뒤 저장. 그 밖의 다른 기기 동시 편집은 예전처럼 last write wins.
 
 ## 플래너 탭 (2026-11-16)
 - 첫 탭·기본 화면 `tab-plan`(`plannerHTML()`), AKIVO 4X 플래너 형태. 화면이 넓으면 `body.wide`(최대 1120px) 2단.
